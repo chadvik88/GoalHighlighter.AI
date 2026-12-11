@@ -1,3 +1,0 @@
-file 'highlight1.mp4'
-file 'highlight2.mp4'
-file 'highlight3.mp4'

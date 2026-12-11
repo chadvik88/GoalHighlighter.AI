@@ -1,35 +1,30 @@
 # GoalHighlighter.AI
 
-Automated Football Goal Highlight Detection using Multi-Modal AI
-GoalHighlighter.AI is a cutting-edge system designed to automatically detect goal events from full-length football broadcast videos. Leveraging computer vision, audio analysis, and OCR, the platform identifies goal highlights with high precision—enabling scalable highlight generation without manual labeling.
+GoalHighlighter.AI cuts goal highlights from a football broadcast by reading the scoreboard. The reader runs on CPU. It does not need CUDA.
 
-## Features
+## What it does
 
-- **End-to-End Video Analytics Pipeline**  
-  Processes raw match footage into frame sequences, synchronizes audio and visual streams, and outputs temporally segmented goal highlight clips.  
-- **Deep Learning-Based Object Detection**  
-  Utilizes a YOLOv5 architecture to track the ball, players, and key field elements in real time, handling motion blur, occlusions, camera cuts, and diverse broadcast angles.  
-- **Scoreboard Detection & OCR**  
-  Locks onto the broadcast scoreboard, reads both scores, and ignores the match clock. A goal is a repeated reading that goes up by exactly one. The reader runs on CPU and only looks again when the score digits change.
-- **Audio Event Analysis**  
-  Detects crowd cheer spikes using short-time Fourier transforms (STFTs) and energy envelope analysis. Audio cues are fused with visual signals to reduce false positives.  
-- **Multi-Signal Fusion**  
-  Combines visual detections, OCR score changes, and audio peaks to robustly infer goal events under noisy, real-world conditions.  
+- Samples the video a couple of times a second and locks a scoreboard crop.
+- Reads the home and away scores, and ignores the match clock.
+- Looks again only when the score digits change.
+- Emits a goal when the same side is read as exactly +1 more than once.
+- The opening score is the baseline, not a goal.
+- Optional crowd-cheer check with `--require-audio`.
 
-- **CPU scoreboard pass**  
-  No CUDA and no EasyOCR. The video is sampled a couple of times a second, the scoreboard crop is locked, and unchanged score digits are skipped. A full match stays on the CPU.
-  
-## How It Works
+## Run
 
-1. Input full match video → Extract frames and audio  
-2. Detect players, ball, and field elements using YOLOv5  
-3. Track scoreboard changes with the CPU reader (`python sports_highlights.py --video match.mp4`)
-4. Analyze audio for crowd excitement peaks  
-5. Fuse signals to detect and timestamp goal events  
-6. Output goal highlight clips  
+```bash
+pip install -r requirements.txt
+python -m unittest tests.test_scoreboard_ocr -v
+python sports_highlights.py --image images/goalsie1.png
+python sports_highlights.py --video match.mp4 --output highlights.mp4
+```
 
+`--roi x,y,w,h` fixes the scoreboard box. Values at most 1 are fractions of the frame. `--sample-fps` defaults to 2, `--confirmations` defaults to 2, `--pre-roll` defaults to 12 seconds, and `--clip-seconds` defaults to 18.
 
-## Application Screenshots
+Tesseract is optional. Install `tesseract-ocr` and `pytesseract` only if the built-in glyph reader cannot see a score.
+
+## Screenshots
 
 <p align="center">
   <img src="images/goalsie1.png" width="450"/>
@@ -37,18 +32,8 @@ GoalHighlighter.AI is a cutting-edge system designed to automatically detect goa
   <img src="images/goalsie2(2).png" width="450"/>
 </p>
 
-## Technical Highlights
+Bring your own match video. None is stored in this repository.
 
-- **Object Detection:** YOLOv5, motion blur & occlusion handling  
-- **OCR:** CPU scoreboard tracker. Home and away scores, clock rejected, goals only on a confirmed +1
-- **Audio Analysis:** STFT, energy envelope detection, crowd cheer identification  
-- **Fusion Logic:** Multi-modal integration for high precision  
-- **Performance:** Scoreboard OCR stays on CPU. Unchanged score digits are not read again.
+## License
 
-## Future Enhancements
-
-- GPU acceleration for real-time processing  
-- Integration with streaming platforms for live highlight generation  
-- Enhanced deep learning models for multi-camera broadcast scenarios  
-- Integration with VR/AR for better visualization techniques and analysis
-
+The highlight code in this repository is MIT. An earlier snapshot of this repo also contained Ultralytics YOLOv5 (AGPL-3.0) and its weight files. Those files are not part of the reader and have been removed.

@@ -1,7 +1,0 @@
-# CPU highlight pipeline. No CUDA, and no EasyOCR.
-numpy>=1.23
-opencv-python>=4.6
-pillow>=9.0
-# Optional. Used only when the built-in reader cannot see a score:
-#   sudo apt-get install tesseract-ocr
-#   pip install pytesseract
