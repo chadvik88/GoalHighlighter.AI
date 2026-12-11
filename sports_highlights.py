@@ -1,120 +1,299 @@
+"""Build goal highlights from a full match video.
+
+The scoreboard is read on CPU. EasyOCR is not used: it wanted a CUDA GPU and
+was being run on every full frame, so a match never finished. ``scoreboard_ocr``
+samples the video, locks onto the scoreboard, and reads again only when the
+score digits change. A goal is a confirmed change of exactly one goal on one
+side. The match clock is ignored.
+
+Audio is optional. A crowd cheer just before the scoreboard updates marks the
+goal as cheered. Pass ``--require-audio`` to drop goals that have no cheer.
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
 import cv2
-import torch
-import easyocr
 import numpy as np
-import librosa
-import soundfile as sf
-import os
 
-#Loading the YOLOv5 model
-model = torch.hub.load('ultralytics/yolov5', 'yolov5n', pretrained=True)
+from scoreboard_ocr import GoalEvent, TrackResult, parse_roi, read_frame, track_video
 
-#OCR model loading
-reader = easyocr.Reader(['en'])
 
-# Constants
-CONFIDENCE_THRESHOLD = 0.4  
-highlight_objects = {'sports ball', 'ball'}  
-AUDIO_THRESHOLD = 0.6  #loud crowd cheers threshold
-HIGHLIGHT_DURATION = 18  #Clip duration in seconds
+def load_audio(video_path: str, sample_rate: int = 16000) -> tuple[np.ndarray, int] | None:
+    """Decode the soundtrack to mono float32 with ffmpeg. None if the file has no audio."""
+    if shutil.which("ffmpeg") is None:
+        return None
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        video_path,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(sample_rate),
+        "-f",
+        "f32le",
+        "pipe:1",
+    ]
+    completed = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if completed.returncode != 0 or len(completed.stdout) < sample_rate:
+        return None
+    samples = np.frombuffer(completed.stdout, dtype=np.float32).copy()
+    if samples.size == 0:
+        return None
+    return samples, sample_rate
 
-# Video file input
-input_video = "match.mp4" #place your video file here
 
-#goal and object detection using OCR
-def detect_goal_frames(video_path):
-    cap = cv2.VideoCapture(video_path)
-    fps = int(cap.get(cv2.CAP_PROP_FPS))
-    goal_frames = []
-    last_score = None
-    frame_count = 0
-    while cap.isOpened():
-        ret, frame = cap.read()
-        if not ret:
-            break
+def cheer_times(samples: np.ndarray, sample_rate: int, percentile: float = 93.0) -> list[float]:
+    """Times, in seconds, of crowd-energy peaks.
 
-        #YOLO detection
-        results = model(frame)
-        detected_classes = results.pandas().xyxy[0]['name'].tolist()
-        #ball tracking
-        if any(obj in highlight_objects for obj in detected_classes):
-            #scoreboard text extraction
-            gray_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            detected_text = reader.readtext(gray_frame, detail=0)
-            print(f"Detected text at frame {frame_count}: {detected_text}") 
-            #number extraction
-            numbers = [int(s) for s in detected_text if s.isdigit()]
-            if len(numbers) >= 1:  #one number represents score
-                score = tuple(numbers[:1])  #Take the first number
-                if score != last_score:
-                    last_score = score
-                    goal_frames.append(frame_count)
-        frame_count += 1
-    cap.release()
-    return goal_frames, fps
+    The old pipeline treated librosa's RMS frame index as a video frame and
+    divided it by the video fps, so cheers never lined up with the scoreboard.
+    """
+    if samples.size < sample_rate:
+        return []
+    hop = 512
+    usable = samples.size - (samples.size % hop)
+    frames = samples[:usable].reshape(-1, hop).astype(np.float64)
+    energy = np.sqrt(np.mean(frames * frames, axis=1))
+    smooth_n = max(1, int(0.4 * sample_rate / hop))
+    kernel = np.ones(smooth_n) / smooth_n
+    smooth = np.convolve(energy, kernel, mode="same")
+    peak = float(np.max(smooth))
+    if peak < 1e-4:
+        return []
+    # A quiet match has a near-zero percentile, which would hide the one real roar.
+    threshold = max(float(np.percentile(smooth, percentile)), peak * 0.35)
+    peaks: list[float] = []
+    for index in range(1, len(smooth) - 1):
+        if smooth[index] < threshold:
+            continue
+        if smooth[index] < smooth[index - 1] or smooth[index] < smooth[index + 1]:
+            continue
+        time_s = index * hop / sample_rate
+        if not peaks or time_s - peaks[-1] >= 4.0:
+            peaks.append(time_s)
+    return peaks
 
-#Audio extraction
-def extract_audio(video_path, output_audio):
-    os.system(f"ffmpeg -i {video_path} -q:a 0 -map a {output_audio} -y")
 
-#Cheer detection
-def analyze_audio(audio_path):
-    y, sr = librosa.load(audio_path, sr=None)
-    rms = librosa.feature.rms(y=y)[0]
-    cheer_spikes = np.where(rms > AUDIO_THRESHOLD)[0]
-    print("Detected audio spikes:", cheer_spikes) 
-    return cheer_spikes
+def audio_is_usable(cheers: list[float]) -> bool:
+    """A cheer every few seconds is the crowd, not a goal, so the filter is not used."""
+    if len(cheers) < 2:
+        return bool(cheers)
+    span = cheers[-1] - cheers[0]
+    if span < 30:
+        return True
+    return len(cheers) <= span / 20.0
 
-#Audio fluctuations result in goal detection (delay by 2s)
-def confirm_goals(goal_frames, audio_spikes, fps):
-    goal_timestamps = [frame / fps for frame in goal_frames]
-    confirmed_goals = []
-    for goal_time in goal_timestamps:
-        if any(abs(goal_time - (spike / fps)) < 2 for spike in audio_spikes): 
-            confirmed_goals.append(goal_time)
-    return confirmed_goals
 
-#highlight extraction using ffmpeg
-def extract_highlights(video_path, goal_times):
-    highlight_clips = []
-    for i, goal_time in enumerate(goal_times):
-        start_time = max(goal_time - 2, 0)
-        end_time = start_time + HIGHLIGHT_DURATION
-        clip_filename = f"highlight_{i+1}.mp4" 
-        os.system(f"ffmpeg -i {video_path} -ss {start_time} -to {end_time} -c copy {clip_filename} -y")
-        highlight_clips.append(clip_filename)
-    return highlight_clips
+def confirm_with_audio(
+    goals: list[GoalEvent],
+    cheers: list[float],
+    pre_s: float = 35.0,
+    post_s: float = 8.0,
+) -> list[GoalEvent]:
+    """Keep goals whose scoreboard update follows a cheer. The graphic lags the roar."""
+    if not goals:
+        return []
+    if not audio_is_usable(cheers):
+        return list(goals)
+    kept = []
+    for goal in goals:
+        if any(goal.time_s - pre_s <= cheer <= goal.time_s + post_s for cheer in cheers):
+            kept.append(goal)
+    return kept
 
-#highlight compiler
-def merge_clips(clips, output_video="highlights.mp4"):
+
+def extract_highlights(
+    video_path: str,
+    goals: list[GoalEvent],
+    pre_roll: float,
+    clip_seconds: float,
+    output_dir: Path,
+) -> list[Path]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    clips = []
+    for index, goal in enumerate(goals, start=1):
+        start = max(goal.time_s - pre_roll, 0.0)
+        end = start + clip_seconds
+        clip = output_dir / f"highlight_{index:02d}_{goal.home}-{goal.away}.mp4"
+        command = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            f"{start:.3f}",
+            "-to",
+            f"{end:.3f}",
+            "-i",
+            video_path,
+            "-c",
+            "copy",
+            str(clip),
+        ]
+        completed = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if completed.returncode != 0:
+            print(completed.stderr.decode("utf-8", errors="replace").strip(), file=sys.stderr)
+            continue
+        clips.append(clip)
+    return clips
+
+
+def merge_clips(clips: list[Path], output_path: Path) -> bool:
     if not clips:
-        print("No clips to merge")
-        return
-    with open("file_list.txt", "w") as f:
-        for clip in clips:
-            f.write(f"file '{clip}'\n")
-    os.system(f"ffmpeg -f concat -safe 0 -i file_list.txt -c copy {output_video} -y")
-    os.remove("file_list.txt")  
-    print("Highlights video created successfully!")
+        print("No clips to merge.")
+        return False
+    listing = output_path.with_suffix(".txt")
+    listing.write_text("".join(f"file '{clip.resolve()}'\n" for clip in clips), encoding="utf-8")
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(listing),
+        "-c",
+        "copy",
+        str(output_path),
+    ]
+    completed = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    listing.unlink(missing_ok=True)
+    if completed.returncode != 0:
+        print(completed.stderr.decode("utf-8", errors="replace").strip(), file=sys.stderr)
+        return False
+    print(f"Highlights written to {output_path}")
+    return True
 
-# primary pipeline
-print("\n--- STEP 1: DETECTING THE GOALS ---")
-goal_frames, fps = detect_goal_frames(input_video)
-if not goal_frames:
-    print("No goals detected. Exiting.")
-else:
-    print("\n--- STEP 2: EXTRACTING AUDIO FROM VIDEO ---")
-    extract_audio(input_video, "audio.wav")
-    print("\n--- STEP 3: ANALYZING AUDIO FOR CROWD CHEERS ---")
-    audio_spikes = analyze_audio("audio.wav")
-    print("\n--- STEP 4: CONFIRMING GOALS BASED ON AUDIO SPIKES ---")
-    confirmed_goals = confirm_goals(goal_frames, audio_spikes, fps)
-    print(f"Confirmed goal times (in seconds): {confirmed_goals}")
-    if not confirmed_goals:
-        print("No confirmed goals. Exiting.")
-    else:
-        print("\n--- STEP 5: EXTRACTING HIGHLIGHT CLIPS ---")
-        clips = extract_highlights(input_video, confirmed_goals)
-        print("\n--- STEP 6: CREATING HIGHLIGHTS COMPILATION ---")
-        merge_clips(clips)
 
+def _format_time(seconds: float) -> str:
+    total = int(seconds)
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def run_pipeline(
+    video_path: str,
+    output_path: str,
+    sample_fps: float,
+    roi_spec: str | None,
+    pre_roll: float,
+    clip_seconds: float,
+    require_audio: bool,
+    confirmations: int,
+) -> TrackResult:
+    probe = cv2.VideoCapture(video_path)
+    if not probe.isOpened():
+        raise FileNotFoundError(video_path)
+    width = int(probe.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    height = int(probe.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    probe.release()
+    roi = parse_roi(roi_spec, width, height) if roi_spec else None
+
+    print("Reading the scoreboard (CPU, no CUDA)...")
+    result = track_video(video_path, sample_fps=sample_fps, roi=roi, confirmations=confirmations, progress=True)
+    print(
+        f"Sampled {result.frames_sampled} frames, "
+        f"read the scoreboard {result.ocr_calls} times, "
+        f"skipped {result.samples_skipped} unchanged frames."
+    )
+    if result.final_score is None:
+        print("No stable score was found.")
+        return result
+    print(f"Final score {result.final_score[0]}-{result.final_score[1]}")
+    for goal in result.goals:
+        print(
+            f"  {_format_time(goal.time_s)}  "
+            f"{goal.previous_home}-{goal.previous_away} -> {goal.home}-{goal.away}"
+        )
+    goals = result.goals
+    if require_audio:
+        loaded = load_audio(video_path)
+        if loaded is None:
+            print("No audio track found; keeping the scoreboard goals.")
+        else:
+            cheers = cheer_times(*loaded)
+            print(f"Crowd peaks: {len(cheers)}")
+            if audio_is_usable(cheers):
+                goals = confirm_with_audio(goals, cheers)
+                print(f"Goals with a nearby cheer: {len(goals)}")
+            else:
+                print("Crowd noise is too steady to confirm goals; keeping the scoreboard goals.")
+    if not goals:
+        print("No goals to cut.")
+        return result
+    output = Path(output_path)
+    clips = extract_highlights(video_path, goals, pre_roll, clip_seconds, output.parent / f"{output.stem}_clips")
+    merge_clips(clips, output)
+    return result
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Detect goal highlights from a football broadcast.")
+    parser.add_argument("--video", help="Full match video, for example match.mp4")
+    parser.add_argument("--image", help="Read one frame and print the score, then exit")
+    parser.add_argument("--output", default="highlights.mp4")
+    parser.add_argument("--sample-fps", type=float, default=2.0, help="How often to look at the scoreboard")
+    parser.add_argument("--roi", help="Scoreboard box as x,y,w,h in pixels, or fractions if each value is <= 1")
+    parser.add_argument("--pre-roll", type=float, default=12.0, help="Seconds to keep before the scoreboard changes")
+    parser.add_argument("--clip-seconds", type=float, default=18.0)
+    parser.add_argument("--confirmations", type=int, default=2, help="Repeated reads required before a score is trusted")
+    parser.add_argument(
+        "--require-audio",
+        action="store_true",
+        help="Drop a scoreboard goal when no crowd cheer falls just before it",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.image:
+        frame = cv2.imread(args.image)
+        if frame is None:
+            print(f"Could not read {args.image}", file=sys.stderr)
+            return 1
+        roi = None
+        if args.roi:
+            height, width = frame.shape[:2]
+            roi = parse_roi(args.roi, width, height)
+        reading = read_frame(frame, roi)
+        if reading is None:
+            print("No score found.")
+            return 1
+        clock = "none" if reading.clock is None else f"{reading.clock[0]:02d}:{reading.clock[1]:02d}"
+        print(f"{reading.home}-{reading.away}  clock {clock}  confidence {reading.confidence:.2f}")
+        print(reading.raw)
+        return 0
+    if not args.video:
+        build_parser().print_help()
+        return 2
+    run_pipeline(
+        args.video,
+        args.output,
+        args.sample_fps,
+        args.roi,
+        args.pre_roll,
+        args.clip_seconds,
+        args.require_audio,
+        args.confirmations,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -10,20 +10,20 @@ GoalHighlighter.AI is a cutting-edge system designed to automatically detect goa
 - **Deep Learning-Based Object Detection**  
   Utilizes a YOLOv5 architecture to track the ball, players, and key field elements in real time, handling motion blur, occlusions, camera cuts, and diverse broadcast angles.  
 - **Scoreboard Detection & OCR**  
-  Extracts score information from frames and tracks score changes over time. Score deltas act as high-confidence signals for goal confirmation and temporal alignment.  
+  Locks onto the broadcast scoreboard, reads both scores, and ignores the match clock. A goal is a repeated reading that goes up by exactly one. The reader runs on CPU and only looks again when the score digits change.
 - **Audio Event Analysis**  
   Detects crowd cheer spikes using short-time Fourier transforms (STFTs) and energy envelope analysis. Audio cues are fused with visual signals to reduce false positives.  
 - **Multi-Signal Fusion**  
   Combines visual detections, OCR score changes, and audio peaks to robustly infer goal events under noisy, real-world conditions.  
 
-- **Optimized for CPU Performance**  
-  Pipeline optimized for frame-level inference on Intel UHD Graphics. Frame sampling and batch processing reduce computational load, with GPU/CUDA acceleration planned for future real-time deployment.
+- **CPU scoreboard pass**  
+  No CUDA and no EasyOCR. The video is sampled a couple of times a second, the scoreboard crop is locked, and unchanged score digits are skipped. A full match stays on the CPU.
   
 ## How It Works
 
 1. Input full match video → Extract frames and audio  
 2. Detect players, ball, and field elements using YOLOv5  
-3. Track scoreboard changes with OCR  
+3. Track scoreboard changes with the CPU reader (`python sports_highlights.py --video match.mp4`)
 4. Analyze audio for crowd excitement peaks  
 5. Fuse signals to detect and timestamp goal events  
 6. Output goal highlight clips  
@@ -40,10 +40,10 @@ GoalHighlighter.AI is a cutting-edge system designed to automatically detect goa
 ## Technical Highlights
 
 - **Object Detection:** YOLOv5, motion blur & occlusion handling  
-- **OCR:** Scoreboard tracking and temporal alignment  
+- **OCR:** CPU scoreboard tracker. Home and away scores, clock rejected, goals only on a confirmed +1
 - **Audio Analysis:** STFT, energy envelope detection, crowd cheer identification  
 - **Fusion Logic:** Multi-modal integration for high precision  
-- **Performance Optimization:** CPU-bound inference with batch processing; scalable to GPU
+- **Performance:** Scoreboard OCR stays on CPU. Unchanged score digits are not read again.
 
 ## Future Enhancements
 
