@@ -12,8 +12,11 @@ from PIL import Image, ImageDraw, ImageFont
 
 from scoreboard_ocr import (
     GoalEvent,
+    TrackResult,
+    ffmpeg_sample_command,
     locate_scoreboard,
     parse_score_text,
+    timeline_document,
     track_frames,
     track_video,
 )
@@ -152,6 +155,28 @@ class VideoAndAudioTests(unittest.TestCase):
         self.assertTrue(audio_is_usable(peaks))
         kept = confirm_with_audio([goal, quiet], peaks, pre_s=5, post_s=2)
         self.assertEqual(kept, [goal])
+
+
+class TimelineTests(unittest.TestCase):
+    def test_cuda_hwaccel_is_placed_before_the_input(self):
+        command = ffmpeg_sample_command("match.mp4", 2.0, "cuda")
+        self.assertLess(command.index("-hwaccel"), command.index("-i"))
+        self.assertEqual(command[command.index("-hwaccel") + 1], "cuda")
+
+    def test_timeline_document_lists_goals_and_samples(self):
+        result = TrackResult(
+            goals=[GoalEvent(12.0, 24, 1, 0, 0, 0)],
+            final_score=(1, 0),
+            roi=(0, 0, 10, 10),
+            ocr_calls=3,
+            frames_sampled=4,
+            samples_skipped=1,
+            samples=[(0.0, (0, 0)), (12.0, (1, 0))],
+        )
+        document = timeline_document(result)
+        self.assertEqual(document["final_score"], [1, 0])
+        self.assertEqual(document["goals"][0]["previous"], [0, 0])
+        self.assertEqual(document["samples"][1]["score"], [1, 0])
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from scoreboard_ocr import GoalEvent, TrackResult, parse_roi, read_frame, track_video
+from scoreboard_ocr import GoalEvent, TrackResult, parse_roi, read_frame, timeline_document, track_video
 
 
 def load_audio(video_path: str, sample_rate: int = 16000) -> tuple[np.ndarray, int] | None:
@@ -195,6 +195,8 @@ def run_pipeline(
     clip_seconds: float,
     require_audio: bool,
     confirmations: int,
+    hwaccel: str | None = None,
+    timeline_path: str | None = None,
 ) -> TrackResult:
     probe = cv2.VideoCapture(video_path)
     if not probe.isOpened():
@@ -204,8 +206,23 @@ def run_pipeline(
     probe.release()
     roi = parse_roi(roi_spec, width, height) if roi_spec else None
 
-    print("Reading the scoreboard (CPU, no CUDA)...")
-    result = track_video(video_path, sample_fps=sample_fps, roi=roi, confirmations=confirmations, progress=True)
+    if hwaccel:
+        print(f"Reading the scoreboard. Frames decode with ffmpeg -hwaccel {hwaccel}.")
+    else:
+        print("Reading the scoreboard. The crop is small, so the reader stays on CPU.")
+    result = track_video(
+        video_path,
+        sample_fps=sample_fps,
+        roi=roi,
+        confirmations=confirmations,
+        progress=True,
+        hwaccel=hwaccel,
+    )
+    if timeline_path:
+        import json
+
+        Path(timeline_path).write_text(json.dumps(timeline_document(result), indent=2))
+        print(f"Wrote {timeline_path}")
     print(
         f"Sampled {result.frames_sampled} frames, "
         f"read the scoreboard {result.ocr_calls} times, "
@@ -257,6 +274,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Drop a scoreboard goal when no crowd cheer falls just before it",
     )
+    parser.add_argument(
+        "--hwaccel",
+        default=None,
+        help="ffmpeg hardware decoder, for example cuda. Falls back to CPU if the decoder is unavailable.",
+    )
+    parser.add_argument("--timeline", help="Write a JSON score timeline to this path")
     return parser
 
 
@@ -291,6 +314,8 @@ def main(argv: list[str] | None = None) -> int:
         args.clip_seconds,
         args.require_audio,
         args.confirmations,
+        args.hwaccel,
+        args.timeline,
     )
     return 0
 

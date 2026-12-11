@@ -17,8 +17,10 @@ GoalHighlighter.AI cuts goal highlights from a football broadcast by reading the
 pip install -r requirements.txt
 python -m unittest tests.test_scoreboard_ocr -v
 python sports_highlights.py --image images/goalsie1.png
-python sports_highlights.py --video match.mp4 --output highlights.mp4
+python sports_highlights.py --video match.mp4 --output highlights.mp4 --timeline scores.json
 ```
+
+On a machine with NVIDIA decoding, add `--hwaccel cuda`. If that decoder is missing, ffmpeg is skipped and OpenCV reads the frames on CPU. The scoreboard crop itself stays on CPU either way.
 
 `--roi x,y,w,h` fixes the scoreboard box. Values at most 1 are fractions of the frame. `--sample-fps` defaults to 2, `--confirmations` defaults to 2, `--pre-roll` defaults to 12 seconds, and `--clip-seconds` defaults to 18.
 

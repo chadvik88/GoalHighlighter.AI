@@ -87,6 +87,8 @@ class TrackResult:
     ocr_calls: int
     frames_sampled: int
     samples_skipped: int
+    # (time in seconds, confirmed score or None) for every sampled frame.
+    samples: list[tuple[float, tuple[int, int] | None]] = field(default_factory=list)
 
 
 @dataclass
@@ -954,25 +956,67 @@ def _lock_roi_in_file(path: str, fps: float, count: int, explicit: tuple[int, in
     return Counter(votes).most_common(1)[0][0]
 
 
-def _iter_ffmpeg(path: str, sample_fps: float, fps: float, width: int, height: int):
+def ffmpeg_sample_command(path: str, sample_fps: float, hwaccel: str | None = None) -> list[str]:
+    """Build the ffmpeg command that samples frames.
+
+    ``hwaccel`` is an ffmpeg hardware decoder such as ``cuda``. It is placed
+    before the input. A machine without that decoder should leave it unset;
+    the caller falls back to OpenCV when ffmpeg produces no frames.
+    """
+    command = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
+    if hwaccel:
+        command.extend(["-hwaccel", hwaccel])
+    command.extend(
+        [
+            "-i",
+            path,
+            "-vf",
+            f"fps={sample_fps}",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "pipe:1",
+        ]
+    )
+    return command
+
+
+def timeline_document(result: TrackResult) -> dict:
+    """JSON-ready scoreboard timeline."""
+    return {
+        "final_score": list(result.final_score) if result.final_score is not None else None,
+        "roi": list(result.roi) if result.roi is not None else None,
+        "ocr_calls": result.ocr_calls,
+        "frames_sampled": result.frames_sampled,
+        "samples_skipped": result.samples_skipped,
+        "goals": [
+            {
+                "time_s": goal.time_s,
+                "previous": [goal.previous_home, goal.previous_away],
+                "score": [goal.home, goal.away],
+            }
+            for goal in result.goals
+        ],
+        "samples": [
+            {"time_s": time_s, "score": list(score) if score is not None else None}
+            for time_s, score in result.samples
+        ],
+    }
+
+
+def _iter_ffmpeg(
+    path: str,
+    sample_fps: float,
+    fps: float,
+    width: int,
+    height: int,
+    hwaccel: str | None = None,
+):
     """Yield sampled frames, or nothing if ffmpeg cannot decode the file."""
     if shutil.which("ffmpeg") is None:
         return
-    command = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        path,
-        "-vf",
-        f"fps={sample_fps}",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "bgr24",
-        "pipe:1",
-    ]
+    command = ffmpeg_sample_command(path, sample_fps, hwaccel)
     try:
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError:
@@ -1015,9 +1059,16 @@ def _iter_opencv(path: str, sample_fps: float, fps: float):
     capture.release()
 
 
-def _iter_samples(path: str, sample_fps: float, fps: float, width: int, height: int):
+def _iter_samples(
+    path: str,
+    sample_fps: float,
+    fps: float,
+    width: int,
+    height: int,
+    hwaccel: str | None = None,
+):
     produced = False
-    for sample in _iter_ffmpeg(path, sample_fps, fps, width, height):
+    for sample in _iter_ffmpeg(path, sample_fps, fps, width, height, hwaccel):
         produced = True
         yield sample
     if produced:
@@ -1032,6 +1083,7 @@ def track_video(
     confirmations: int = 2,
     correction_hits: int = 4,
     progress: bool = False,
+    hwaccel: str | None = None,
 ) -> TrackResult:
     """Scan a match video for scoreboard goals. CPU only, about one read per score change."""
     fps, width, height, count = _probe(path)
@@ -1046,7 +1098,8 @@ def track_video(
     last_report = -1
     user_locked = roi is not None
     relocked = user_locked
-    for time_s, frame_index, frame in _iter_samples(path, sample_fps, fps, width, height):
+    samples: list[tuple[float, tuple[int, int] | None]] = []
+    for time_s, frame_index, frame in _iter_samples(path, sample_fps, fps, width, height, hwaccel):
         if not user_locked and frames_sampled == 0:
             located = locate_scoreboard(frame)
             if located is not None:
@@ -1069,6 +1122,7 @@ def track_video(
                 locked = located[0]
                 last_reading = None
                 last_signature = None
+        samples.append((time_s, state.confirmed))
         if progress and int(time_s) // 30 != last_report:
             last_report = int(time_s) // 30
             stamp = f"{int(time_s) // 60:02d}:{int(time_s) % 60:02d}"
@@ -1080,4 +1134,5 @@ def track_video(
         ocr_calls=counters["ocr"],
         frames_sampled=frames_sampled,
         samples_skipped=counters["skipped"],
+        samples=samples,
     )
