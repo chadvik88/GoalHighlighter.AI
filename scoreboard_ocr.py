@@ -25,16 +25,10 @@ _CONFUSABLE = {"O": "0", "Q": "0", "I": "1", "L": "1", "S": "5", "B": "8", "Z": 
 _CANVAS_H = 40
 _CANVAS_W = 28
 _CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+# Bundled so a checkout reads the same glyphs on CI and on a laptop.
+# Other system fonts change which template wins, including 0 read as 5.
 _FONT_FILES = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-    "/usr/share/fonts/truetype/macos/Inter-Bold.ttf",
-    "/usr/share/fonts/truetype/macos/Inter-Regular.ttf",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", "LiberationSans-Bold.ttf"),
 )
 # How many enclosed holes a clean glyph of this label has. Stem digits such as
 # "1" have none; "0" has one; "8" has two. A mismatch is penalized. Labels that

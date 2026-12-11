@@ -22,7 +22,7 @@ python sports_highlights.py --video match.mp4 --output highlights.mp4
 
 `--roi x,y,w,h` fixes the scoreboard box. Values at most 1 are fractions of the frame. `--sample-fps` defaults to 2, `--confirmations` defaults to 2, `--pre-roll` defaults to 12 seconds, and `--clip-seconds` defaults to 18.
 
-Tesseract is optional. Install `tesseract-ocr` and `pytesseract` only if the built-in glyph reader cannot see a score.
+Tesseract is optional. Install `tesseract-ocr` and `pytesseract` only if the built-in glyph reader cannot see a score. The built-in reader uses the Liberation Sans Bold file in `fonts/`, so the same templates are used on every machine.
 
 ## Screenshots
 
