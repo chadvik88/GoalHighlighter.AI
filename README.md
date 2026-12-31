@@ -1,54 +1,51 @@
 # GoalHighlighter.AI
 
-Automated Football Goal Highlight Detection using Multi-Modal AI
-GoalHighlighter.AI is a cutting-edge system designed to automatically detect goal events from full-length football broadcast videos. Leveraging computer vision, audio analysis, and OCR, the platform identifies goal highlights with high precision—enabling scalable highlight generation without manual labeling.
+GoalHighlighter.AI cuts goal highlights from a football broadcast by reading the scoreboard on CPU.
 
-## Features
+## Demo
 
-- **End-to-End Video Analytics Pipeline**  
-  Processes raw match footage into frame sequences, synchronizes audio and visual streams, and outputs temporally segmented goal highlight clips.  
-- **Deep Learning-Based Object Detection**  
-  Utilizes a YOLOv5 architecture to track the ball, players, and key field elements in real time, handling motion blur, occlusions, camera cuts, and diverse broadcast angles.  
-- **Scoreboard Detection & OCR**  
-  Extracts score information from frames and tracks score changes over time. Score deltas act as high-confidence signals for goal confirmation and temporal alignment.  
-- **Audio Event Analysis**  
-  Detects crowd cheer spikes using short-time Fourier transforms (STFTs) and energy envelope analysis. Audio cues are fused with visual signals to reduce false positives.  
-- **Multi-Signal Fusion**  
-  Combines visual detections, OCR score changes, and audio peaks to robustly infer goal events under noisy, real-world conditions.  
+The sample clip starts at 0-0. At 00:14 the home score goes to 1-0, and the clipper writes an 18-second highlight.
 
-- **Optimized for CPU Performance**  
-  Pipeline optimized for frame-level inference on Intel UHD Graphics. Frame sampling and batch processing reduce computational load, with GPU/CUDA acceleration planned for future real-time deployment.
-  
-## How It Works
+![Sample highlight: scoreboard moves from 0-0 to 1-0](samples/demo.gif)
 
-1. Input full match video → Extract frames and audio  
-2. Detect players, ball, and field elements using YOLOv5  
-3. Track scoreboard changes with OCR  
-4. Analyze audio for crowd excitement peaks  
-5. Fuse signals to detect and timestamp goal events  
-6. Output goal highlight clips  
+Expected output: [samples/expected_highlights.mp4](samples/expected_highlights.mp4)
 
+## Install
 
-## Application Screenshots
+Python 3.10 or newer. ffmpeg is recommended for cutting the highlight file; OpenCV can still write a silent clip if ffmpeg is missing.
 
-<p align="center">
-  <img src="images/goalsie1.png" width="450"/>
-  <img src="images/goalsie1 (2).png" width="450"/>
-  <img src="images/goalsie2(2).png" width="450"/>
-</p>
+```bash
+git clone https://github.com/chadvik88/GoalHighlighter.AI.git
+cd GoalHighlighter.AI
+pip install -r requirements.txt
+```
 
-## Technical Highlights
+On Debian or Ubuntu, install ffmpeg with `sudo apt-get install ffmpeg`.
 
-- **Object Detection:** YOLOv5, motion blur & occlusion handling  
-- **OCR:** Scoreboard tracking and temporal alignment  
-- **Audio Analysis:** STFT, energy envelope detection, crowd cheer identification  
-- **Fusion Logic:** Multi-modal integration for high precision  
-- **Performance Optimization:** CPU-bound inference with batch processing; scalable to GPU
+## One command
 
-## Future Enhancements
+```bash
+python -m goalhighlighter path/to/match.mp4 --out highlights.mp4
+```
 
-- GPU acceleration for real-time processing  
-- Integration with streaming platforms for live highlight generation  
-- Enhanced deep learning models for multi-camera broadcast scenarios  
-- Integration with VR/AR for better visualization techniques and analysis
+A goal is one side's score going up by exactly one, confirmed on consecutive reads. The match clock is ignored. The opening score is the baseline, not a highlight.
 
+## Sample
+
+The repo includes a 28-second synthetic broadcast, [samples/sample_match.mp4](samples/sample_match.mp4). It is generated frames, not match footage, and is covered by [samples/LICENSE.txt](samples/LICENSE.txt).
+
+```bash
+python -m goalhighlighter samples/sample_match.mp4 --out highlights.mp4
+```
+
+That run should print `0-0 -> 1-0` near `00:14` and write `highlights.mp4`.
+
+## Tests
+
+```bash
+python -m unittest tests.test_scoreboard -v
+```
+
+## License
+
+This project stays under the existing [AGPL-3.0](LICENSE) license. The bundled Liberation Sans Bold font is under the SIL Open Font License in [fonts/OFL.txt](fonts/OFL.txt).

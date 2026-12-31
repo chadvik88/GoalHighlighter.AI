@@ -1,0 +1,4 @@
+The sample clip `sample_match.mp4` and the demo files `demo.gif` and
+`expected_highlights.mp4` were generated for this repository. They are
+synthetic frames, not broadcast footage. They are released under the same
+AGPL-3.0 license as the rest of the project.
